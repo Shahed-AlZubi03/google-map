@@ -4,26 +4,22 @@ import MobileModal from './MobileModal';
 interface IntelFeedItem {
   id: string;
   time: string;
-  type: 'flight' | 'seismic' | 'satellite' | 'system' | 'cctv' | 'ship';
+  type: 'flight' | 'seismic' | 'system' | 'cctv';
   message: string;
 }
 
 const TYPE_STYLES: Record<string, string> = {
   flight: 'text-wv-cyan',
   seismic: 'text-wv-amber',
-  satellite: 'text-wv-green',
   system: 'text-wv-muted',
   cctv: 'text-wv-red',
-  ship: 'text-wv-cyan',
 };
 
 const TYPE_LABELS: Record<string, string> = {
   flight: 'ACFT',
   seismic: 'SEIS',
-  satellite: 'SATS',
   system: 'SYS ',
   cctv: 'CCTV',
-  ship: 'AIS ',
 };
 
 interface IntelFeedProps {

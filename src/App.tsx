@@ -3,13 +3,10 @@ import { Viewer as CesiumViewer, Cartesian3, Math as CesiumMath, Entity as Cesiu
 import type { CameraFeed } from './types/camera';
 import GlobeViewer from './components/globe/GlobeViewer';
 import EarthquakeLayer from './components/layers/EarthquakeLayer';
-import SatelliteLayer from './components/layers/SatelliteLayer';
 import FlightLayer from './components/layers/FlightLayer';
 import TrafficLayer from './components/layers/TrafficLayer';
 import CCTVLayer from './components/layers/CCTVLayer';
-import ShipLayer from './components/layers/ShipLayer';
 import type { AltitudeBand } from './components/layers/FlightLayer';
-import type { SatelliteCategory } from './components/layers/SatelliteLayer';
 import OperationsPanel from './components/ui/OperationsPanel';
 import StatusBar from './components/ui/StatusBar';
 import IntelFeed from './components/ui/IntelFeed';
@@ -20,12 +17,10 @@ import TrackedEntityPanel from './components/ui/TrackedEntityPanel';
 import SplashScreen from './components/ui/SplashScreen';
 import FilmGrain from './components/ui/FilmGrain';
 import { useEarthquakes } from './hooks/useEarthquakes';
-import { useSatellites } from './hooks/useSatellites';
 import { useFlights } from './hooks/useFlights';
 import { useFlightsLive } from './hooks/useFlightsLive';
 import { useTraffic } from './hooks/useTraffic';
 import { useCameras } from './hooks/useCameras';
-import { useShips } from './hooks/useShips';
 import { useGeolocation } from './hooks/useGeolocation';
 import { useIsMobile } from './hooks/useIsMobile';
 import { useAudio } from './hooks/useAudio';
@@ -39,11 +34,6 @@ const DEFAULT_ALTITUDE_FILTER: Record<AltitudeBand, boolean> = {
   mid: true,
   low: true,
   ground: true,
-};
-
-const DEFAULT_SATELLITE_FILTER: Record<SatelliteCategory, boolean> = {
-  iss: true,
-  other: true,
 };
 
 /**
@@ -80,6 +70,9 @@ function App() {
   // Boot sequence
   const [booted, setBooted] = useState(false);
 
+  // State: theme
+  const [theme, setTheme] = useState<'dark' | 'light'>('dark');
+
   // State: shader mode
   const [shaderMode, setShaderMode] = useState<ShaderMode>('crt');
 
@@ -89,11 +82,9 @@ function App() {
   // State: data layer visibility
   const [layers, setLayers] = useState({
     flights: true,
-    satellites: true,
     earthquakes: true,
     traffic: false,
     cctv: true,
-    ships: false,
   });
 
   // State: CCTV country filter
@@ -103,10 +94,6 @@ function App() {
   // State: flight sub-toggles
   const [showPaths, setShowPaths] = useState(false);
   const [altitudeFilter, setAltitudeFilter] = useState<Record<AltitudeBand, boolean>>(DEFAULT_ALTITUDE_FILTER);
-
-  // State: satellite sub-toggles
-  const [showSatPaths, setShowSatPaths] = useState(false);
-  const [satCategoryFilter, setSatCategoryFilter] = useState<Record<SatelliteCategory, boolean>>(DEFAULT_SATELLITE_FILTER);
 
   // State: camera position
   const [camera, setCamera] = useState({
@@ -144,6 +131,25 @@ function App() {
     viewerRef.current = viewer;
   }, []);
 
+  const handleSelectRegion = useCallback((lat: number, lon: number, alt: number) => {
+    const viewer = viewerRef.current;
+    if (!viewer || viewer.isDestroyed()) return;
+
+    audio.play('click');
+    viewer.trackedEntity = undefined;
+    setTrackedEntity(null);
+
+    viewer.camera.flyTo({
+      destination: Cartesian3.fromDegrees(lon, lat, alt),
+      orientation: {
+        heading: CesiumMath.toRadians(0),
+        pitch: CesiumMath.toRadians(-90),
+        roll: 0,
+      },
+      duration: 2,
+    });
+  }, [audio]);
+
   const handleResetView = useCallback(() => {
     const viewer = viewerRef.current;
     if (!viewer || viewer.isDestroyed()) return;
@@ -162,7 +168,6 @@ function App() {
 
   // Data hooks
   const { earthquakes, feedItems: eqFeedItems } = useEarthquakes(layers.earthquakes);
-  const { satellites, feedItems: satFeedItems } = useSatellites(layers.satellites);
   const { flights: flightsGlobal, feedItems: fltFeedItems } = useFlights(layers.flights);
   const { flightsLive } = useFlightsLive(
     layers.flights,
@@ -177,7 +182,6 @@ function App() {
     camera.longitude,
     camera.altitude,
   );
-  const { ships, feedItems: shipFeedItems, isLoading: shipsLoading } = useShips(layers.ships);
   const {
     cameras: cctvCameras,
     feedItems: cctvFeedItems,
@@ -257,7 +261,7 @@ function App() {
   }, [flightsGlobal, flightsLive]);
 
   // Combine intel feed items
-  const allFeedItems: IntelFeedItem[] = [...fltFeedItems, ...satFeedItems, ...eqFeedItems, ...cctvFeedItems, ...shipFeedItems];
+  const allFeedItems: IntelFeedItem[] = [...fltFeedItems, ...eqFeedItems, ...cctvFeedItems];
 
   // Handlers
   const handleCameraChange = useCallback(
@@ -267,7 +271,7 @@ function App() {
     []
   );
 
-  const handleLayerToggle = useCallback((layer: 'flights' | 'satellites' | 'earthquakes' | 'traffic' | 'cctv' | 'ships') => {
+  const handleLayerToggle = useCallback((layer: 'flights' | 'earthquakes' | 'traffic' | 'cctv') => {
     setLayers((prev) => {
       const next = !prev[layer];
       audio.play(next ? 'toggleOn' : 'toggleOff');
@@ -349,11 +353,6 @@ function App() {
     setAltitudeFilter((prev) => ({ ...prev, [band]: !prev[band] }));
   }, [audio]);
 
-  const handleSatCategoryToggle = useCallback((category: SatelliteCategory) => {
-    audio.play('click');
-    setSatCategoryFilter((prev) => ({ ...prev, [category]: !prev[category] }));
-  }, [audio]);
-
   // Stable altitude filter ref to avoid unnecessary re-renders
   const stableAltitudeFilter = useMemo(() => altitudeFilter, [
     altitudeFilter.cruise, altitudeFilter.high, altitudeFilter.mid,
@@ -373,7 +372,7 @@ function App() {
   }
 
   return (
-    <div className="w-screen h-screen bg-wv-black overflow-hidden scanline-overlay">
+    <div className={`w-screen h-screen bg-wv-black overflow-hidden scanline-overlay ${theme === 'light' ? 'light-mode' : ''}`}>
       {/* Animated film grain texture */}
       <FilmGrain opacity={0.06} />
       {/* 3D Globe (fills entire viewport) */}
@@ -386,7 +385,6 @@ function App() {
         onCctvClick={handleCctvClickOnGlobe}
       >
         <EarthquakeLayer earthquakes={earthquakes} visible={layers.earthquakes} isTracking={!!trackedEntity} />
-        <SatelliteLayer satellites={satellites} visible={layers.satellites} showPaths={showSatPaths} categoryFilter={satCategoryFilter} isTracking={!!trackedEntity} />
         <FlightLayer
           flights={flights}
           visible={layers.flights}
@@ -407,21 +405,17 @@ function App() {
           visible={layers.cctv}
           selectedCameraId={selectedCameraId}
         />
-        <ShipLayer
-          ships={ships}
-          visible={layers.ships}
-          isTracking={!!trackedEntity}
-        />
       </GlobeViewer>
 
       {/* Tactical UI Overlay */}
       <Crosshair />
       <TrackedEntityPanel trackedEntity={trackedEntity} isMobile={isMobile} />
       <OperationsPanel
+        theme={theme}
+        onThemeToggle={() => { audio.play('click'); setTheme((prev) => (prev === 'dark' ? 'light' : 'dark')); }}
         shaderMode={shaderMode}
         onShaderChange={(mode) => { audio.play('shaderSwitch'); setShaderMode(mode); }}
         layers={layers}
-        layerLoading={{ ships: shipsLoading }}
         onLayerToggle={handleLayerToggle}
         mapTiles={mapTiles}
         onMapTilesChange={(t) => { audio.play('click'); setMapTiles(t); }}
@@ -429,10 +423,7 @@ function App() {
         onShowPathsToggle={() => { audio.play('click'); setShowPaths((p) => !p); }}
         altitudeFilter={altitudeFilter}
         onAltitudeToggle={handleAltitudeToggle}
-        showSatPaths={showSatPaths}
-        onShowSatPathsToggle={() => { audio.play('click'); setShowSatPaths((p) => !p); }}
-        satCategoryFilter={satCategoryFilter}
-        onSatCategoryToggle={handleSatCategoryToggle}
+        onSelectRegion={handleSelectRegion}
         onResetView={() => { audio.play('click'); handleResetView(); }}
         onLocateMe={() => { audio.play('click'); geoLocate(); }}
         geoStatus={geoStatus}
@@ -461,10 +452,8 @@ function App() {
         isMobile={isMobile}
         dataStatus={{
           flights: flights.length,
-          satellites: satellites.length,
           earthquakes: earthquakes.length,
           cctv: cctvTotal,
-          ships: ships.length,
         }}
       />
       <AudioToggle muted={audio.muted} onToggle={audio.toggleMute} isMobile={isMobile} />

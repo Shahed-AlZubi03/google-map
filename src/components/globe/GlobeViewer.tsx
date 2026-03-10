@@ -9,6 +9,8 @@ import {
   GoogleMaps,
   OpenStreetMapImageryProvider,
   createGooglePhotorealistic3DTileset,
+  createWorldTerrainAsync,
+  Request as CesiumRequest
 } from 'cesium';
 import { Viewer, Globe, Scene, Camera, useCesium } from 'resium';
 import EntityClickHandler from './EntityClickHandler';
@@ -33,6 +35,7 @@ if (CESIUM_ION_TOKEN) {
 }
 
 interface GlobeViewerProps {
+  theme?: 'dark' | 'light';
   shaderMode: ShaderMode;
   mapTiles: 'google' | 'osm';
   onCameraChange?: (lat: number, lon: number, alt: number, heading: number, pitch: number) => void;
@@ -57,16 +60,89 @@ const CONTEXT_OPTIONS = {
     preserveDrawingBuffer: true,
   },
 };
-const SCENE_BG_COLOR = new Color(0.04, 0.04, 0.04, 1.0);
+const SCENE_BG_COLOR_DARK = new Color(0.04, 0.04, 0.04, 1.0);
+const SCENE_BG_COLOR_LIGHT = new Color(0.9, 0.9, 0.9, 1.0);
 
 /** Apply OpenStreetMap imagery to the viewer as a fallback */
-function applyOSM(viewer: CesiumViewer) {
+function applyOSM(viewer: CesiumViewer, theme: 'dark' | 'light') {
   if (viewer.isDestroyed()) return;
-  const osmProvider = new OpenStreetMapImageryProvider({
-    url: 'https://tile.openstreetmap.org/',
-  });
+  // Use a lighter carto base map for light mode, standard OSM for dark mode as fallback
+  const url = theme === 'light'
+    ? 'https://a.basemaps.cartocdn.com/light_all/'
+    : 'https://tile.openstreetmap.org/';
+
+  const osmProvider = new OpenStreetMapImageryProvider({ url });
+
   viewer.imageryLayers.removeAll();
-  viewer.imageryLayers.addImageryProvider(osmProvider);
+
+  if (theme === 'dark') {
+    // Override requestImage to recolor tiles on the fly
+    const originalRequestImage = osmProvider.requestImage.bind(osmProvider);
+    (osmProvider as any).requestImage = async function (x: number, y: number, level: number, request: CesiumRequest) {
+      const imageOrCanvas = await originalRequestImage(x, y, level, request);
+      if (!imageOrCanvas) return undefined;
+
+      const canvas = document.createElement('canvas');
+      canvas.width = 256;
+      canvas.height = 256;
+      const context = canvas.getContext('2d', { willReadFrequently: true });
+      if (!context) return imageOrCanvas;
+
+      // @ts-ignore
+      context.drawImage(imageOrCanvas, 0, 0);
+
+      let imageData;
+      try {
+        imageData = context.getImageData(0, 0, 256, 256);
+      } catch (e) {
+        return imageOrCanvas;
+      }
+
+      const data = imageData.data;
+      for (let i = 0; i < data.length; i += 4) {
+        const r = data[i];
+        const g = data[i + 1];
+        const b = data[i + 2];
+        const a = data[i + 3];
+
+        if (a === 0) continue;
+
+        const isWater = b > r && b > g && b > 200 && r < 220;
+        const isGreen = g > r && g > b + 10 && g > 150;
+
+        if (isWater) {
+          data[i] = 10; data[i + 1] = 25; data[i + 2] = 47;
+        } else if (isGreen) {
+          data[i] = 63; data[i + 1] = 136; data[i + 2] = 67;
+        } else {
+          if (r > 200 && g > 200 && b > 200) {
+            data[i] = 169; data[i + 1] = 129; data[i + 2] = 101;
+          } else {
+            data[i] = Math.max(0, r - 50);
+            data[i + 1] = Math.max(0, g - 50);
+            data[i + 2] = Math.max(0, b - 50);
+          }
+        }
+      }
+      context.putImageData(imageData, 0, 0);
+      return canvas;
+    };
+
+    viewer.imageryLayers.addImageryProvider(osmProvider);
+
+    // Add text labels back over the top using CartoDB Dark Matter ONLY LABELS
+    const labelsProvider = new OpenStreetMapImageryProvider({
+      url: 'https://a.basemaps.cartocdn.com/dark_only_labels/'
+    });
+    viewer.imageryLayers.addImageryProvider(labelsProvider);
+  } else {
+    viewer.imageryLayers.addImageryProvider(osmProvider);
+    // Add labels back over the top using CartoDB Light All ONLY LABELS
+    const labelsProvider = new OpenStreetMapImageryProvider({
+      url: 'https://a.basemaps.cartocdn.com/light_only_labels/'
+    });
+    viewer.imageryLayers.addImageryProvider(labelsProvider);
+  }
 }
 
 /**
@@ -131,7 +207,7 @@ function ShaderManager({ shaderMode }: { shaderMode: ShaderMode }) {
   return null;
 }
 
-export default function GlobeViewer({ shaderMode, mapTiles, onCameraChange, onViewerReady, onTrackEntity, onCctvClick, children }: GlobeViewerProps) {
+export default function GlobeViewer({ theme = 'dark', shaderMode, mapTiles, onCameraChange, onViewerReady, onTrackEntity, onCctvClick, children }: GlobeViewerProps) {
   const viewerRef = useRef<CesiumViewer | null>(null);
   const [google3dReady, setGoogle3dReady] = useState(false);
   const google3dTilesetRef = useRef<any>(null);
@@ -143,13 +219,24 @@ export default function GlobeViewer({ shaderMode, mapTiles, onCameraChange, onVi
     // Configure globe defaults
     const globe = viewer.scene.globe;
     if (globe) {
-      globe.baseColor = Color.BLACK;
+      globe.baseColor = theme === 'light' ? Color.WHITE : Color.BLACK;
       globe.depthTestAgainstTerrain = true;
       globe.showGroundAtmosphere = true;
       globe.translucency.enabled = false;
       globe.translucency.frontFaceAlpha = 1.0;
       globe.translucency.backFaceAlpha = 1.0;
+      // Add water effect
+      globe.showWaterEffect = true;
     }
+
+    // Add 3D Terrain
+    createWorldTerrainAsync().then(terrainProvider => {
+      if (!viewer.isDestroyed()) {
+        viewer.terrainProvider = terrainProvider;
+      }
+    }).catch(err => {
+      console.warn('Failed to load world terrain:', err);
+    });
 
     // Only attempt Google tiles if mapTiles === 'google'
     if (mapTiles === 'google' && GOOGLE_API_KEY) {
@@ -167,11 +254,11 @@ export default function GlobeViewer({ shaderMode, mapTiles, onCameraChange, onVi
       } catch (err) {
         console.warn('Google 3D Tiles failed to load — falling back to OSM.', err);
         if (globe) globe.show = true;
-        applyOSM(viewer);
+        applyOSM(viewer, theme);
       }
     } else {
       if (globe) globe.show = true;
-      applyOSM(viewer);
+      applyOSM(viewer, theme);
     }
 
     // Fly to default position
@@ -225,7 +312,7 @@ export default function GlobeViewer({ shaderMode, mapTiles, onCameraChange, onVi
         } catch (err) {
           console.warn('Google 3D Tiles failed, staying on OSM.', err);
           if (globe) globe.show = true;
-          applyOSM(viewer);
+          applyOSM(viewer, theme);
         }
       })();
     } else if (mapTiles === 'osm') {
@@ -238,9 +325,9 @@ export default function GlobeViewer({ shaderMode, mapTiles, onCameraChange, onVi
       }
       setGoogle3dReady(false);
       if (globe) globe.show = true;
-      applyOSM(viewer);
+      applyOSM(viewer, theme);
     }
-  }, [mapTiles, google3dReady]);
+  }, [mapTiles, google3dReady, theme]);
 
   return (
     <Viewer
@@ -265,7 +352,7 @@ export default function GlobeViewer({ shaderMode, mapTiles, onCameraChange, onVi
       orderIndependentTranslucency={false}
       contextOptions={CONTEXT_OPTIONS}
     >
-      <Scene backgroundColor={SCENE_BG_COLOR} />
+      <Scene backgroundColor={theme === 'light' ? SCENE_BG_COLOR_LIGHT : SCENE_BG_COLOR_DARK} />
       {/* Globe is always shown so its spherical geometry contributes to the
           depth buffer — this occludes billboards/labels on the far side of
           Earth. When Google 3D Tiles are active they render on top visually,
@@ -273,7 +360,7 @@ export default function GlobeViewer({ shaderMode, mapTiles, onCameraChange, onVi
       <Globe
         enableLighting={true}
         depthTestAgainstTerrain={true}
-        baseColor={Color.BLACK}
+        baseColor={theme === 'light' ? Color.WHITE : Color.BLACK}
       />
       <Camera />
       <ShaderManager shaderMode={shaderMode} />
